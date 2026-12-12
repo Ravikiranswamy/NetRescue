@@ -1,0 +1,18 @@
+{
+  "name": "netrescue",
+  "version": "1.0.0",
+  "description": "Self-Healing Network Simulator and Routing Performance Analysis Platform",
+  "main": "js/sim-engine.js",
+  "scripts": {
+    "test": "node --test tests/all.test.js tests/phase5.test.js"
+  },
+  "keywords": [
+    "computer-networks",
+    "network-simulator",
+    "dijkstra",
+    "bellman-ford",
+    "discrete-event-simulation",
+    "traffic-shaping"
+  ],
+  "license": "MIT"
+}
