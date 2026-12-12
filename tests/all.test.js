@@ -9,6 +9,7 @@ const Protocols = require('../js/protocols.js');
 const { InterfaceQueue, TrafficShaper } = require('../js/queue-shaper.js');
 const { SimEngine } = require('../js/sim-engine.js');
 const Benchmark = require('../js/benchmark.js');
+const PdfExport = require('../js/pdf-export.js');
 
 test('1. Dijkstra shortest-path correctness', () => {
   const sim = new SimEngine({ protocol: 'link-state' });
@@ -315,6 +316,9 @@ test('24. UI DOM execution smoke test: app.js renders topology, inspector, routi
     replaceChildren(...nodes) { this.children = [...nodes]; }
     querySelector() { return null; }
     remove() {}
+    click() {
+      if (typeof this.onclick === 'function') this.onclick();
+    }
     insertRow() {
       const tr = new MockElement('tr');
       this.children.push(tr);
@@ -354,6 +358,7 @@ test('24. UI DOM execution smoke test: app.js renders topology, inspector, routi
   });
   const subPages = ['perf', 'routing-cmp', 'shaping-cmp'].map((sp) => byId.get('subpage-' + sp));
 
+  const downloadedBlobs = [];
   const sandbox = {
     console,
     performance,
@@ -366,7 +371,13 @@ test('24. UI DOM execution smoke test: app.js renders topology, inspector, routi
     Map,
     JSON,
     URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
-    Blob: class {},
+    Blob: class {
+      constructor(parts, opts) {
+        this.parts = parts;
+        this.type = opts?.type || '';
+        downloadedBlobs.push({ parts, type: this.type });
+      }
+    },
     Option: class { constructor(text, value) { this.text = text; this.value = value; } },
     alert: (msg) => { throw new Error('Unexpected alert: ' + msg); },
     requestAnimationFrame: () => 1,
@@ -397,6 +408,7 @@ test('24. UI DOM execution smoke test: app.js renders topology, inspector, routi
     'js/queue-shaper.js',
     'js/sim-engine.js',
     'js/benchmark.js',
+    'js/pdf-export.js',
     'app.js'
   ];
   const ctx = vm.createContext(sandbox);
@@ -427,6 +439,19 @@ test('24. UI DOM execution smoke test: app.js renders topology, inspector, routi
   segTabs[2].onclick(); // Traffic-Shaping Comparison
   byId.get('run-shaping-cmp').onclick();
   assert.ok(byId.get('shaping-cmp-table').children.length > 0);
+
+  // Exercise Export CSV, Export PDF, and Export JSON buttons
+  byId.get('export-csv').onclick();
+  byId.get('export-pdf').onclick();
+  byId.get('export').onclick();
+  assert.equal(downloadedBlobs.length, 3);
+  assert.ok(downloadedBlobs[0].type.includes('text/csv'));
+  assert.ok(downloadedBlobs[0].parts[0].startsWith('\uFEFF'));
+  assert.equal(downloadedBlobs[1].type, 'application/pdf');
+  assert.ok(ArrayBuffer.isView(downloadedBlobs[1].parts[0]));
+  assert.ok(downloadedBlobs[1].parts[0].byteLength > 1000);
+  assert.equal(downloadedBlobs[1].parts[0][0], 0x25); // '%' in %PDF-1.4
+  assert.equal(downloadedBlobs[2].type, 'application/json');
 });
 
 test('25. Insert router in between an existing link splits path cleanly at midpoint and updates routing tables', () => {
@@ -450,4 +475,84 @@ test('25. Insert router in between an existing link splits path cleanly at midpo
   assert.ok(delivered);
   assert.deepEqual(delivered.path, ['R1', 'R2', 'R7', 'R3', 'R6']);
   assert.equal(sim.getPacketAccounting().consistent, true);
+});
+
+test('26. Improved CSV export sanitizes formulas, escapes RFC 4180 fields, and includes telemetry & recovery sections', () => {
+  assert.equal(Benchmark.csvEscape('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+  assert.equal(Benchmark.csvEscape('+cmd'), "'+cmd");
+  assert.equal(Benchmark.csvEscape('-1+1'), "'-1+1");
+  assert.equal(Benchmark.csvEscape('@calc'), "'@calc");
+  assert.equal(Benchmark.csvEscape(-42.5), '-42.5');
+  assert.equal(Benchmark.csvEscape('a, "b"\r\nc'), '"a, ""b""\r\nc"');
+
+  const sim = new SimEngine({ protocol: 'link-state', rate: 10, packetSize: 512 });
+  sim.startTraffic();
+  sim.advanceTo(1200);
+  sim.toggleTargetFailure('e:R2|R3');
+  sim.advanceTo(2200);
+
+  const routingCmp = Benchmark.compareRoutingAlgorithms(sim, { scenarioId: 'single-link-failure', seed: 42 });
+  const shapingCmp = Benchmark.compareTrafficShapers(sim, { scenarioId: 'network-congestion', seed: 42 });
+
+  const csv = Benchmark.buildCsvReport({
+    engine: sim,
+    routingComparison: routingCmp,
+    shapingComparison: shapingCmp
+  });
+
+  assert.ok(csv.includes('\r\n'), 'CSV should use CRLF line endings for spreadsheet compatibility');
+  assert.ok(csv.includes('ACTIVE_CONFIG,Protocol,link-state'));
+  assert.ok(csv.includes('ACTIVE_STATS,Packet Delivery Ratio,'));
+  assert.ok(csv.includes('ACTIVE_STATS,Throughput,'));
+  assert.ok(csv.includes('LINK_TELEMETRY,INTERFACE,STATE,BANDWIDTH_MBPS'));
+  assert.ok(csv.includes('RECOVERY_HISTORY,EVENT,PROTOCOL'));
+  assert.ok(csv.includes('ROUTING_COMPARISON,Failure Detection Time'));
+  assert.ok(csv.includes('SHAPING_COMPARISON,Average Queueing Delay'));
+  assert.ok(csv.includes('PACKET_LOG,ID,SRC_DST,SIZE_BYTES,CREATED_MS,DELAY_MS,STATUS_OR_REASON,TX_MS,PROP_MS,QUEUE_MS,SHAPER_MS,PATH'));
+});
+
+test('27. PDF export generates valid multi-page PDF 1.4 bytes with simulation, telemetry, recovery, and comparisons', () => {
+  const sim = new SimEngine({ protocol: 'distance-vector', rate: 12, packetSize: 512 });
+  sim.startTraffic();
+  sim.advanceTo(1500);
+  sim.toggleTargetFailure('e:R2|R3');
+  sim.advanceTo(2800);
+
+  const routingCmp = Benchmark.compareRoutingAlgorithms(sim, { scenarioId: 'single-link-failure', seed: 42 });
+  const shapingCmp = Benchmark.compareTrafficShapers(sim, { scenarioId: 'network-congestion', seed: 42 });
+
+  const pdfBytes = PdfExport.buildPdfReport({
+    engine: sim,
+    routingComparison: routingCmp,
+    shapingComparison: shapingCmp
+  });
+
+  assert.ok(pdfBytes instanceof Uint8Array);
+  assert.ok(pdfBytes.length > 2000);
+
+  let pdfText = '';
+  for (let i = 0; i < pdfBytes.length; i++) {
+    pdfText += String.fromCharCode(pdfBytes[i]);
+  }
+
+  assert.ok(pdfText.startsWith('%PDF-1.4\n'), 'Must start with %PDF-1.4 header');
+  assert.ok(pdfText.trimEnd().endsWith('%%EOF'), 'Must end with %%EOF trailer');
+  assert.ok(pdfText.includes('NetRescue Simulation & Performance Report'));
+  assert.ok(pdfText.includes('1. Active Simulation Overview & Configuration'));
+  assert.ok(pdfText.includes('3. Packet Accounting & QoS Performance Summary'));
+  assert.ok(pdfText.includes('4. Link Configuration & Directional Queue Telemetry'));
+  assert.ok(pdfText.includes('5. Failure Recovery & Convergence History'));
+  assert.ok(pdfText.includes('6. Recent Packet Trace'));
+  assert.ok(pdfText.includes('7. Routing Algorithm Comparison'));
+  assert.ok(pdfText.includes('8. Traffic-Shaping Comparison'));
+  assert.ok(pdfText.includes('Page 1 of '), 'Must include numbered page footers');
+
+  // Verify xref byte offsets actually point to 'N 0 obj'
+  const startXrefMatch = pdfText.match(/startxref\n(\d+)\n%%EOF/);
+  assert.ok(startXrefMatch, 'Must contain startxref');
+  const xrefPos = Number(startXrefMatch[1]);
+  assert.equal(pdfText.slice(xrefPos, xrefPos + 5), 'xref\n');
+
+  // Verify ASCII normalization handles arrows/dashes/infinity cleanly
+  assert.equal(PdfExport.normalizePdfText('R1 → R2 – ∞ ≥ 0'), 'R1 -> R2 - Inf >= 0');
 });

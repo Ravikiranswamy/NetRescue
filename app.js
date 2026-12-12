@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const ns = 'http://www.w3.org/2000/svg';
 const SimEngine = window.NetRescue.SimEngine;
 const Benchmark = window.NetRescue.Benchmark;
+const PdfExport = window.NetRescue.PdfExport;
 
 const key = (a, b) => [a, b].sort().join('|');
 
@@ -1939,7 +1940,16 @@ $('export-csv').onclick = () => {
     routingComparison: lastRoutingComparison,
     shapingComparison: lastShapingComparison
   });
-  downloadFile(csv, 'netrescue-report.csv', 'text/csv;charset=utf-8');
+  downloadFile('\uFEFF' + csv, 'netrescue-report.csv', 'text/csv;charset=utf-8');
+};
+
+$('export-pdf').onclick = () => {
+  const pdfBytes = PdfExport.buildPdfReport({
+    engine,
+    routingComparison: lastRoutingComparison,
+    shapingComparison: lastShapingComparison
+  });
+  downloadFile(pdfBytes, 'netrescue-report.pdf', 'application/pdf');
 };
 
 // Initialize UI
