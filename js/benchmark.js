@@ -487,8 +487,19 @@
   }
 
   function csvEscape(v) {
-    const s = v === null || v === undefined ? '' : String(v);
-    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    if (v === null || v === undefined) return '';
+    if (typeof v === 'number') {
+      return Number.isFinite(v) ? String(v) : '';
+    }
+    if (typeof v === 'boolean') {
+      return String(v);
+    }
+    let s = String(v);
+    if (!s) return '';
+    if (/^[=+\-@\t\r]/.test(s) || /^[\s\x00-\x1f]*[=+\-@]/.test(s)) {
+      s = "'" + s;
+    }
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
 
   function buildCsvReport({ engine, routingComparison, shapingComparison }) {
@@ -499,6 +510,17 @@
       const acct = engine.getPacketAccounting();
       const meanLat = acct.delivered ? engine.stats.totalDelay / acct.delivered : 0;
       const meanQ = acct.delivered ? engine.stats.totalQueueingDelay / acct.delivered : 0;
+      const meanTx = acct.delivered ? engine.stats.totalTxDelay / acct.delivered : 0;
+      const meanProp = acct.delivered ? engine.stats.totalPropDelay / acct.delivered : 0;
+      const meanShaper = acct.delivered ? engine.stats.totalShaperDelay / acct.delivered : 0;
+      const pdrPct = acct.generated ? (100 * acct.delivered) / acct.generated : 0;
+      const lossPct = acct.generated ? (100 * acct.dropped) / acct.generated : 0;
+      const throughputMbps =
+        engine.simTime > 0 ? (engine.stats.deliveredBytes * 8) / (engine.simTime * 1000) : 0;
+
+      lines.push(
+        ['ACTIVE_CONFIG', 'Exported At', new Date().toISOString(), '', '', 'UTC timestamp'].map(csvEscape).join(',')
+      );
       lines.push(
         ['ACTIVE_CONFIG', 'Protocol', engine.protocol, '', '', 'link-state or distance-vector'].map(csvEscape).join(',')
       );
@@ -508,6 +530,16 @@
       lines.push(
         ['ACTIVE_CONFIG', 'Shaper Mode', engine.shaper.mode, engine.shaper.bucketCapacity, engine.shaper.rate, 'mode, cap(pkt), rate(pkt/s)'].map(csvEscape).join(',')
       );
+      lines.push(
+        ['ACTIVE_CONFIG', 'Primary Flow', `${engine.src} -> ${engine.dst}`, engine.rate, engine.packetSize, 'src->dst, rate(pkt/s), size(bytes)'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_CONFIG', 'Active Route', engine.route.length ? engine.route.join(' -> ') : 'UNREACHABLE', engine.nodes.length, engine.edges.length, 'path, routers, links'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_CONFIG', 'Simulation Clock', engine.simTime.toFixed(1), engine.failureDetectionDelay, engine.scenarioName || 'Custom', 'simTime(ms), detectDelay(ms), scenario'].map(csvEscape).join(',')
+      );
+
       lines.push(
         ['ACTIVE_STATS', 'Packets Generated', acct.generated, '', '', 'packets'].map(csvEscape).join(',')
       );
@@ -521,11 +553,87 @@
         ['ACTIVE_STATS', 'Packets Outstanding', acct.outstanding, '', '', 'packets'].map(csvEscape).join(',')
       );
       lines.push(
+        ['ACTIVE_STATS', 'Packet Delivery Ratio', pdrPct.toFixed(2), '', '', '%'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Packet Loss', lossPct.toFixed(2), '', '', '%'].map(csvEscape).join(',')
+      );
+      lines.push(
         ['ACTIVE_STATS', 'Average End-to-End Delay', meanLat.toFixed(2), '', '', 'ms'].map(csvEscape).join(',')
       );
       lines.push(
         ['ACTIVE_STATS', 'Average Queueing Delay', meanQ.toFixed(2), '', '', 'ms'].map(csvEscape).join(',')
       );
+      lines.push(
+        ['ACTIVE_STATS', 'Average Transmission Delay', meanTx.toFixed(2), '', '', 'ms'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Average Propagation Delay', meanProp.toFixed(2), '', '', 'ms'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Average Shaper Delay', meanShaper.toFixed(2), '', '', 'ms'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Throughput', throughputMbps.toFixed(4), engine.stats.deliveredBytes, '', 'Mbps, deliveredBytes'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Last Convergence Time', engine.stats.lastConvergenceMs !== null ? engine.stats.lastConvergenceMs.toFixed(1) : 'N/A', '', '', 'ms (sim time)'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Last Outage Duration', engine.stats.lastOutageMs !== null ? engine.stats.lastOutageMs.toFixed(1) : 'N/A', '', '', 'ms (sim time)'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Algorithm CPU Time', engine.stats.totalAlgoExecMs.toFixed(3), '', '', 'ms (CPU)'].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Control Overhead', engine.stats.controlMessages, engine.stats.lsaMessages, engine.stats.dvMessages, `${engine.stats.controlBytes} bytes (total, LSA, DV)`].map(csvEscape).join(',')
+      );
+      lines.push(
+        ['ACTIVE_STATS', 'Buffer Overflows / Shaper Drops', engine.stats.bufferOverflows, engine.stats.shaperDrops, engine.getMaxQueueUtilization().toFixed(1), 'overflows, shaperDrops, maxQueueUtil(%)'].map(csvEscape).join(',')
+      );
+
+      if (engine.edges?.length) {
+        lines.push('');
+        lines.push('LINK_TELEMETRY,INTERFACE,STATE,BANDWIDTH_MBPS,OCCUPANCY_PEAK_CAP,TX_AND_DROPS,AVG_Q_DELAY_MS');
+        for (const e of engine.edges) {
+          const cState = engine.getEdgeCongestionState(e);
+          for (const q of engine.getEdgeQueues(e)) {
+            lines.push(
+              [
+                'LINK_TELEMETRY',
+                q.id,
+                cState,
+                e.bandwidthMbps,
+                `${q.occupancy}/${q.maxCapacity} (peak ${q.peakOccupancy})`,
+                `tx ${q.transmittedCount} / drop ${q.overflowCount}`,
+                q.averageQueueingDelay.toFixed(2)
+              ]
+                .map(csvEscape)
+                .join(',')
+            );
+          }
+        }
+      }
+
+      if (engine.recoveryHistory?.length) {
+        lines.push('');
+        lines.push('RECOVERY_HISTORY,EVENT,PROTOCOL,START_MS,CONVERGE_MS,DETECT_PROP_MS,ALGO_CPU_MS');
+        for (const r of engine.recoveryHistory) {
+          lines.push(
+            [
+              'RECOVERY_HISTORY',
+              r.reason,
+              r.protocol,
+              r.startTime.toFixed(1),
+              r.convergenceTimeMs.toFixed(1),
+              `${r.detectionTimeMs.toFixed(1)} / ${r.propagationTimeMs.toFixed(1)}`,
+              r.algoExecMs.toFixed(3)
+            ]
+              .map(csvEscape)
+              .join(',')
+          );
+        }
+      }
     }
 
     if (routingComparison) {
@@ -545,6 +653,8 @@
         ['Average End-to-End Delay', ls.avgDelayMs, dv.avgDelayMs, 'ms'],
         ['Average Queueing Delay', ls.avgQueueingDelayMs, dv.avgQueueingDelayMs, 'ms'],
         ['Throughput', ls.throughputMbps, dv.throughputMbps, 'Mbps'],
+        ['Failure Detection Time', ls.failureDetectionTimeMs ?? 'N/A', dv.failureDetectionTimeMs ?? 'N/A', 'ms (sim time)'],
+        ['Routing Propagation Time', ls.routingPropagationTimeMs ?? 'N/A', dv.routingPropagationTimeMs ?? 'N/A', 'ms (sim time)'],
         ['Convergence Time', ls.converged ? ls.convergenceTimeMs : 'Not converged', dv.converged ? dv.convergenceTimeMs : 'Not converged', 'ms (sim time)'],
         ['Service Recovery Time', ls.serviceRecoveryTimeMs ?? 'N/A', dv.serviceRecoveryTimeMs ?? 'N/A', 'ms (sim time)'],
         ['Algorithm CPU Time', ls.algoExecMs, dv.algoExecMs, 'ms (CPU)'],
@@ -572,7 +682,9 @@
         ['Link Buffer Overflows', n.bufferOverflows, l.bufferOverflows, t.bufferOverflows, 'packets'],
         ['Shaper Drops', n.shaperDrops, l.shaperDrops, t.shaperDrops, 'packets'],
         ['Average End-to-End Delay', n.avgDelayMs, l.avgDelayMs, t.avgDelayMs, 'ms'],
-        ['Throughput', n.throughputMbps, l.throughputMbps, t.throughputMbps, 'Mbps']
+        ['Average Queueing Delay', n.avgQueueingDelayMs, l.avgQueueingDelayMs, t.avgQueueingDelayMs, 'ms'],
+        ['Throughput', n.throughputMbps, l.throughputMbps, t.throughputMbps, 'Mbps'],
+        ['Max Queue Utilization', n.maxQueueUtilPct, l.maxQueueUtilPct, t.maxQueueUtilPct, '%']
       ];
       for (const [m, v1, v2, v3, u] of sRows) {
         lines.push(['SHAPING_COMPARISON', m, v1, v2, v3, u].map(csvEscape).join(','));
@@ -581,8 +693,8 @@
 
     if (engine?.packets?.length) {
       lines.push('');
-      lines.push('PACKET_LOG,ID,SRC_DST,SIZE_BYTES,CREATED_MS,DELAY_MS,STATUS_OR_REASON');
-      for (const p of engine.packets.slice(0, 50)) {
+      lines.push('PACKET_LOG,ID,SRC_DST,SIZE_BYTES,CREATED_MS,DELAY_MS,STATUS_OR_REASON,TX_MS,PROP_MS,QUEUE_MS,SHAPER_MS,PATH');
+      for (const p of engine.packets) {
         lines.push(
           [
             'PACKET_LOG',
@@ -591,7 +703,12 @@
             p.size,
             p.createdAt.toFixed(1),
             p.status === 'DELIVERED' ? p.delay.toFixed(2) : '',
-            p.status === 'DROPPED' ? 'DROPPED:' + p.dropReason : p.status
+            p.status === 'DROPPED' ? 'DROPPED:' + p.dropReason : p.status,
+            p.txDelay.toFixed(2),
+            p.propDelay.toFixed(2),
+            p.queueingDelay.toFixed(2),
+            p.shaperDelay.toFixed(2),
+            p.path.join(' -> ')
           ]
             .map(csvEscape)
             .join(',')
@@ -599,7 +716,7 @@
       }
     }
 
-    return lines.join('\n');
+    return lines.join('\r\n');
   }
 
   const api = {
@@ -610,7 +727,8 @@
     compareRoutingAlgorithms,
     compareTrafficShapers,
     buildJsonReport,
-    buildCsvReport
+    buildCsvReport,
+    csvEscape
   };
 
   if (typeof module !== 'undefined' && module.exports) {
